@@ -1,0 +1,12 @@
+# LiveKit for the local stack (compose.local.yaml, profile voice).
+# Ports are published on 127.0.0.1, so clients on this machine use 127.0.0.1.
+# To test from a phone on your Wi-Fi, set node_ip to your LAN IP and publish
+# the ports on 0.0.0.0 instead.
+port: 7880
+log_level: info
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 50200
+  use_external_ip: false
+  node_ip: 127.0.0.1

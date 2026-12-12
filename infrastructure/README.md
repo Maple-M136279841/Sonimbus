@@ -11,6 +11,10 @@ Entorno de desarrollo reproducible y despliegue de los servicios de apoyo:
 - Variables de referencia en [`.env.example`](.env.example). El archivo `.env` real no se versiona.
 - Configuración del servidor de voz en [`livekit/`](livekit/).
 
+## Entorno local sin Vagrant
+
+[`compose.local.yaml`](compose.local.yaml) levanta el backend completo en Docker, compilado desde el código y con secretos generados automáticamente. Ver [`local/`](local/README.md).
+
 ## Estado
 
 `compose.yaml` levanta hoy:

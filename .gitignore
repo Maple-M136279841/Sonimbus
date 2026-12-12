@@ -158,3 +158,7 @@ app.*.map.json
 
 # Salida de mix test --cover
 cover/
+
+# Local Docker stack (infrastructure/compose.local.yaml)
+infrastructure/local/.env
+infrastructure/local/out/

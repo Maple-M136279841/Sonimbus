@@ -51,6 +51,8 @@ Detalle en [`docs/architecture/`](docs/architecture/) y decisiones en [`docs/dec
 
 ## Entorno de desarrollo
 
+**Sin Vagrant:** con Docker en el equipo, `docker compose -f infrastructure/compose.local.yaml up -d --build --wait` levanta todo el backend compilado desde el código. Ver [`infrastructure/local/`](infrastructure/local/README.md).
+
 El entorno local se ejecuta sobre una máquina virtual común para todo el equipo (D-14, [ADR-006](docs/decisions/ADR-006-vagrant-docker-compose.md)):
 
 - Ubuntu Server 24.04 LTS;

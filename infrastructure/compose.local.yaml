@@ -1,0 +1,593 @@
+# Sonimbus: full local stack on plain Docker (no Vagrant).
+#
+#   docker compose -f infrastructure/compose.local.yaml up -d --build --wait
+#
+# Builds Auth, Core, Files and Reports from this checkout. `local-init` creates
+# every certificate, key and service credential in the `local_secrets` volume,
+# so there is nothing to prepare by hand. Gateway: https://localhost:8443
+# (trust infrastructure/local/out/sonimbus-local-ca.crt in your clients).
+#
+# Every value below has a development default. Override any LOCAL_* variable in
+# infrastructure/local/.env (see local/.env.example) and pass it with
+#   docker compose --env-file infrastructure/local/.env -f infrastructure/compose.local.yaml ...
+# Ports are published on 127.0.0.1 only. Do not reuse these defaults outside
+# your machine.
+#
+# Network layout and fixed IPs follow the expo stack (compose.expo-*.yaml):
+# Nginx is the only bridge between the services' private networks.
+
+name: sonimbus-local
+
+
+services:
+  # --- Generated secrets ---------------------------------------------------
+  local-init:
+    image: alpine/openssl:3.5.4
+    restart: "no"
+    entrypoint: ["sh", "/init/init-secrets.sh"]
+    environment:
+      GATEWAY_HOSTS: ${LOCAL_GATEWAY_HOSTS:-localhost,127.0.0.1}
+    volumes:
+      - local_secrets:/secrets
+      - ./local/init-secrets.sh:/init/init-secrets.sh:ro
+      - ./local/out:/out
+    network_mode: none
+
+  # --- Data stores -------------------------------------------------------------
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: team_collaboration
+      POSTGRES_USER: team_user
+      POSTGRES_PASSWORD: ${LOCAL_POSTGRES_PASSWORD:-local_postgres}
+    ports:
+      - "127.0.0.1:${LOCAL_POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks: [backend]
+
+  # One schema and one role per service (D-13). Idempotent; exits when done.
+  postgres-init:
+    image: postgres:17-alpine
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGDATABASE: team_collaboration
+      PGUSER: team_user
+      PGPASSWORD: ${LOCAL_POSTGRES_PASSWORD:-local_postgres}
+      AUTH_DB_PASSWORD: ${LOCAL_AUTH_DB_PASSWORD:-local_auth_db}
+      CORE_DB_PASSWORD: ${LOCAL_CORE_DB_PASSWORD:-local_core_db}
+      FILES_DB_PASSWORD: ${LOCAL_FILES_DB_PASSWORD:-local_files_db}
+      REPORTS_DB_PASSWORD: ${LOCAL_REPORTS_DB_PASSWORD:-local_reports_db}
+    command: ["sh", "/database/init.sh"]
+    volumes:
+      - ../database/postgres:/database:ro
+    networks: [backend]
+
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${LOCAL_REDIS_PASSWORD:-local_redis}
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${LOCAL_REDIS_PASSWORD:-local_redis}"]
+    ports:
+      - "127.0.0.1:${LOCAL_REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", 'REDISCLI_AUTH="$${REDIS_PASSWORD}" redis-cli ping | grep -qx PONG']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [backend]
+
+  # Messages and reactions (D-05). One shard with bounded memory.
+  scylladb:
+    image: scylladb/scylla:2026.3.4
+    restart: unless-stopped
+    command:
+      - --smp
+      - "1"
+      - --memory
+      - "${LOCAL_SCYLLA_MEMORY:-750M}"
+      - --reserve-memory
+      - "250M"
+      - --overprovisioned
+      - "1"
+      - --developer-mode
+      - "1"
+    ports:
+      - "127.0.0.1:${LOCAL_SCYLLA_PORT:-9042}:9042"
+    volumes:
+      - scylla_data:/var/lib/scylla
+    healthcheck:
+      test: ["CMD-SHELL", "cqlsh -e 'SELECT release_version FROM system.local' >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 60s
+    mem_limit: ${LOCAL_SCYLLA_MEM_LIMIT:-1200m}
+    networks: [backend]
+
+  scylla-init:
+    image: scylladb/scylla:2026.3.4
+    restart: "no"
+    depends_on:
+      scylladb:
+        condition: service_healthy
+    volumes:
+      - ../database/scylla:/cql:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        for f in /cql/0*.cql; do
+        echo "Aplicando $$f" && cqlsh scylladb 9042 -f "$$f" || exit 1;
+        done
+    networks: [backend]
+
+  minio:
+    image: quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${LOCAL_MINIO_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${LOCAL_MINIO_PASSWORD:-local_minio_password}
+    ports:
+      - "127.0.0.1:${LOCAL_MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks: [backend]
+
+  minio-init:
+    image: quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z
+    restart: "no"
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${LOCAL_MINIO_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${LOCAL_MINIO_PASSWORD:-local_minio_password}
+      MINIO_BUCKET: sonimbus-files
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" >/dev/null &&
+        mc mb --ignore-existing "local/$$MINIO_BUCKET"
+    networks: [backend]
+
+  rabbitmq:
+    image: rabbitmq:4.1-management-alpine
+    restart: unless-stopped
+    hostname: rabbitmq
+    mem_limit: 512m
+    environment:
+      RABBITMQ_DEFAULT_USER: rabbitadmin
+      RABBITMQ_DEFAULT_PASS: ${LOCAL_RABBITMQ_ADMIN_PASSWORD:-local_rabbit_admin}
+    ports:
+      - "127.0.0.1:${LOCAL_RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+      - ./rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/20-sonimbus.conf:ro
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 30s
+    networks: [backend]
+
+  # Topology plus one least-privilege user per service (D-28). Idempotent.
+  rabbitmq-init:
+    image: curlimages/curl:8.14.1
+    restart: "no"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      RABBITMQ_ADMIN_USER: rabbitadmin
+      RABBITMQ_ADMIN_PASSWORD: ${LOCAL_RABBITMQ_ADMIN_PASSWORD:-local_rabbit_admin}
+      RABBITMQ_AUTH_PASSWORD: ${LOCAL_RABBITMQ_AUTH_PASSWORD:-local_rabbit_auth}
+      RABBITMQ_CORE_PASSWORD: ${LOCAL_RABBITMQ_CORE_PASSWORD:-local_rabbit_core}
+      RABBITMQ_FILES_PASSWORD: ${LOCAL_RABBITMQ_FILES_PASSWORD:-local_rabbit_files}
+      RABBITMQ_REPORTS_PASSWORD: ${LOCAL_RABBITMQ_REPORTS_PASSWORD:-local_rabbit_reports}
+    entrypoint: ["sh", "/init/init.sh"]
+    volumes:
+      - ./rabbitmq/init.sh:/init/init.sh:ro
+      - ./rabbitmq/definitions.json:/init/definitions.json:ro
+    networks: [backend]
+
+  mailpit:
+    image: axllent/mailpit:v1.27
+    restart: unless-stopped
+    environment:
+      MP_SMTP_DISABLE_RDNS: "true"
+    ports:
+      - "127.0.0.1:${LOCAL_MAILPIT_WEB_PORT:-8025}:8025"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    networks: [backend]
+
+  # --- Services ----------------------------------------------------------------
+  auth:
+    build:
+      context: ../services/auth
+    image: sonimbus-auth:local
+    restart: unless-stopped
+    stop_grace_period: 30s
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    # HMAC secrets come from the generated volume, not from Compose.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - set -a && . /run/sonimbus/auth/auth.env && set +a && exec /usr/local/bin/auth-service
+    environment:
+      SERVER_ADDR: 172.30.250.3:3001
+      TRUSTED_PROXY_IPS: 172.30.250.2
+      REQUIRE_TRUSTED_PROXY: "true"
+      AUTH_PUBLIC_CERT_PATH: /run/sonimbus/pki/auth/auth.crt
+      AUTH_PUBLIC_KEY_PATH: /run/sonimbus/pki/auth/auth.key
+      AUTH_INTERNAL_ENABLED: "true"
+      AUTH_INTERNAL_ADDR: 172.30.250.3:3443
+      AUTH_INTERNAL_ALLOWED_CIDRS: 172.30.250.2/32
+      AUTH_INTERNAL_CERT_PATH: /run/sonimbus/pki/auth/auth.crt
+      AUTH_INTERNAL_KEY_PATH: /run/sonimbus/pki/auth/auth.key
+      AUTH_INTERNAL_CREDENTIALS_PATH: /run/sonimbus/auth/internal-credentials.json
+      AUTH_JWT_PRIVATE_KEY_PATH: /run/sonimbus/auth/jwt-private.pem
+      AUTH_JWT_JWKS_PATH: /run/sonimbus/auth/jwt-public-jwks.json
+      AUTH_JWT_ACTIVE_KID: local-dev-1
+      AUTH_JWT_ISSUER: ${LOCAL_JWT_ISSUER:-https://auth.sonimbus.localhost}
+      AUTH_JWT_AUDIENCES: sonimbus-core,sonimbus-files,sonimbus-auth,sonimbus-reports
+      DATABASE_URL: postgres://auth_service:${LOCAL_AUTH_DB_PASSWORD:-local_auth_db}@postgres:5432/team_collaboration
+      REDIS_URL: redis://:${LOCAL_REDIS_PASSWORD:-local_redis}@redis:6379/0
+      AUTH_AMQP_URL: amqp://auth_service:${LOCAL_RABBITMQ_AUTH_PASSWORD:-local_rabbit_auth}@rabbitmq:5672/%2f
+      EMAIL_PROVIDER: mailpit
+      EMAIL_FROM: ${LOCAL_EMAIL_FROM:-Sonimbus <noreply@sonimbus.localhost>}
+      MAILPIT_SMTP_HOST: mailpit
+      MAILPIT_SMTP_PORT: "1025"
+      # Local machine: features on. Google stays off until you add OAuth credentials.
+      AUTH_LOGIN_ENABLED: ${LOCAL_AUTH_LOGIN_ENABLED:-true}
+      AUTH_PASSWORDS_ENABLED: ${LOCAL_AUTH_PASSWORDS_ENABLED:-true}
+      AUTH_CONTACT_EMAIL_ENABLED: "false"
+      AUTH_SECURITY_NOTIFICATIONS_ENABLED: "false"
+      AUTH_GOOGLE_ENABLED: "false"
+    depends_on:
+      local-init:
+        condition: service_completed_successfully
+      postgres-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      rabbitmq-init:
+        condition: service_completed_successfully
+    healthcheck:
+      # HTTPS listener (port 3001 = 0x0BB9) is open once migrations finished.
+      test:
+        - CMD-SHELL
+        - >-
+          awk '$$2 ~ /:0BB9$$/ && $$4 == "0A" { ready=1 } END { exit !ready }' /proc/net/tcp
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 20s
+    volumes:
+      - local_secrets:/run/sonimbus:ro
+    networks:
+      backend: {}
+      auth_gateway:
+        ipv4_address: 172.30.250.3
+        aliases: [auth-upstream]
+
+  core:
+    build:
+      context: ..
+      dockerfile: services/core/Dockerfile
+    image: sonimbus-core:local
+    restart: unless-stopped
+    depends_on:
+      local-init:
+        condition: service_completed_successfully
+      postgres-init:
+        condition: service_completed_successfully
+      scylla-init:
+        condition: service_completed_successfully
+      rabbitmq-init:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: ecto://core_service:${LOCAL_CORE_DB_PASSWORD:-local_core_db}@postgres:5432/team_collaboration
+      SECRET_KEY_BASE: ${LOCAL_CORE_SECRET_KEY_BASE:-local_core_secret_key_base_0123456789abcdef0123456789abcdef0123456789abcdef}
+      CORE_JWT_ISSUER: ${LOCAL_JWT_ISSUER:-https://auth.sonimbus.localhost}
+      CORE_JWKS_URL: https://auth-gateway:8445/.well-known/jwks.json
+      CORE_JWKS_CA_FILE: /run/sonimbus/pki/public/ca.crt
+      CORE_CONSUMERS_ENABLED: "true"
+      CORE_AMQP_URL: amqp://core_service:${LOCAL_RABBITMQ_CORE_PASSWORD:-local_rabbit_core}@rabbitmq:5672
+      CORE_REPORTS_AMQP_URL: amqp://core_service:${LOCAL_RABBITMQ_CORE_PASSWORD:-local_rabbit_core}@rabbitmq:5672
+      CORE_SESSION_CHECK_URL: https://auth-gateway:8444/internal/v1/sessions/check
+      CORE_SESSION_CHECK_TOKEN_FILE: /run/sonimbus/core/auth.token
+      CORE_PROFILE_AUTH_MANAGED: "true"
+      CORE_SCYLLA_NODES: scylladb:9042
+      REPORTS_TIME_ZONE: ${LOCAL_TIME_ZONE:-America/Mexico_City}
+      CORE_REPORTS_INTERNAL_IP: 172.30.254.3
+      CORE_REPORTS_GATEWAY_IP: 172.30.254.2
+      CORE_REPORTS_INTERNAL_CERT_FILE: /run/sonimbus/pki/core/core.crt
+      CORE_REPORTS_INTERNAL_KEY_FILE: /run/sonimbus/pki/core/core.key
+      CORE_REPORTS_TOKEN_HASH_FILE: /run/sonimbus/core/reports.sha256
+      CORE_FILES_CHECK_IP: 172.30.252.3
+      CORE_FILES_CHECK_GATEWAY_IP: 172.30.252.2
+      CORE_FILES_CHECK_CERT_PATH: /run/sonimbus/pki/core/core.crt
+      CORE_FILES_CHECK_KEY_PATH: /run/sonimbus/pki/core/core.key
+      CORE_FILES_TOKEN_HASH_FILE: /run/sonimbus/core/files.sha256
+      CORE_FILES_ATTACHMENT_URL: https://auth-gateway:8447
+      CORE_FILES_ATTACHMENT_TOKEN_FILE: /run/sonimbus/core/files.token
+      CORE_FILES_ATTACHMENT_CA_FILE: /run/sonimbus/pki/public/ca.crt
+      LIVEKIT_API_KEY: ${LOCAL_LIVEKIT_API_KEY:-local_livekit_key}
+      LIVEKIT_API_SECRET: ${LOCAL_LIVEKIT_API_SECRET:-local_livekit_secret_at_least_32_characters}
+      LIVEKIT_URL: ${LOCAL_LIVEKIT_URL:-ws://localhost:7880}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:3002/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    volumes:
+      - local_secrets:/run/sonimbus:ro
+    networks:
+      backend: {}
+      auth_consumers:
+        ipv4_address: 172.30.251.3
+      core_gateway:
+        ipv4_address: 172.30.252.3
+        aliases: [core-upstream, core-public-upstream]
+      reports_core_gateway:
+        ipv4_address: 172.30.254.3
+        aliases: [reports-core-upstream]
+
+  files:
+    build:
+      context: ../services/files
+    image: sonimbus-files:local
+    restart: unless-stopped
+    depends_on:
+      local-init:
+        condition: service_completed_successfully
+      postgres-init:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+      rabbitmq-init:
+        condition: service_completed_successfully
+    environment:
+      FILES_DB_HOST: postgres
+      FILES_DB_NAME: team_collaboration
+      FILES_DB_PASSWORD: ${LOCAL_FILES_DB_PASSWORD:-local_files_db}
+      FILES_S3_ENDPOINT: http://minio:9000
+      MINIO_BUCKET: sonimbus-files
+      MINIO_ROOT_USER: ${LOCAL_MINIO_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${LOCAL_MINIO_PASSWORD:-local_minio_password}
+      FILES_AMQP_URL: amqp://files_service:${LOCAL_RABBITMQ_FILES_PASSWORD:-local_rabbit_files}@rabbitmq:5672
+      FILES_HTTP_IP: 172.30.253.3
+      FILES_JWT_ISSUER: ${LOCAL_JWT_ISSUER:-https://auth.sonimbus.localhost}
+      FILES_JWKS_URL: https://auth-gateway:8445/.well-known/jwks.json
+      FILES_JWKS_CA_FILE: /run/sonimbus/pki/public/ca.crt
+      FILES_AUTH_SESSION_CHECK_URL: https://auth-gateway:8444/internal/v1/sessions/check
+      FILES_AUTH_SERVICE_TOKEN_FILE: /run/sonimbus/files/auth.token
+      FILES_AUTH_CA_FILE: /run/sonimbus/pki/public/ca.crt
+      FILES_CORE_ACCESS_URL: https://auth-gateway:8446
+      FILES_CORE_ACCESS_TOKEN_FILE: /run/sonimbus/files/core.token
+      FILES_CORE_ACCESS_CA_FILE: /run/sonimbus/pki/public/ca.crt
+      FILES_ATTACHMENT_IP: 172.30.253.3
+      FILES_ATTACHMENT_GATEWAY_IP: 172.30.253.2
+      FILES_ATTACHMENT_CERT_PATH: /run/sonimbus/pki/files/files.crt
+      FILES_ATTACHMENT_KEY_PATH: /run/sonimbus/pki/files/files.key
+      FILES_ATTACHMENT_TOKEN_HASH_FILE: /run/sonimbus/files/core.sha256
+    healthcheck:
+      test: [CMD, curl, -fsS, http://172.30.253.3:3003/health]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 20s
+    volumes:
+      - local_secrets:/run/sonimbus:ro
+    networks:
+      backend: {}
+      auth_consumers:
+        ipv4_address: 172.30.251.4
+      files_gateway:
+        ipv4_address: 172.30.253.3
+        aliases: [files-upstream]
+
+  reports:
+    build:
+      context: ..
+      dockerfile: services/reports/Dockerfile
+    image: sonimbus-reports:local
+    restart: unless-stopped
+    depends_on:
+      local-init:
+        condition: service_completed_successfully
+      postgres-init:
+        condition: service_completed_successfully
+      rabbitmq-init:
+        condition: service_completed_successfully
+    environment:
+      REPORTS_DB_HOST: postgres
+      REPORTS_DB_NAME: team_collaboration
+      REPORTS_DB_PASSWORD: ${LOCAL_REPORTS_DB_PASSWORD:-local_reports_db}
+      REPORTS_AMQP_URL: amqp://reports_service:${LOCAL_RABBITMQ_REPORTS_PASSWORD:-local_rabbit_reports}@rabbitmq:5672
+      REPORTS_AMQP_MANAGED_TOPOLOGY: "true"
+      REPORTS_TIME_ZONE: ${LOCAL_TIME_ZONE:-America/Mexico_City}
+      REPORTS_EXPORT_SECRET: ${LOCAL_REPORTS_EXPORT_SECRET:-local_reports_export_secret_0123456789abcdef}
+      REPORTS_AUTH_INTERNAL_URL: https://auth-gateway:8444
+      REPORTS_AUTH_JWKS_URL: https://auth-gateway:8445/.well-known/jwks.json
+      REPORTS_AUTH_JWT_ISSUER: ${LOCAL_JWT_ISSUER:-https://auth.sonimbus.localhost}
+      REPORTS_AUTH_SERVICE_TOKEN_FILE: /run/sonimbus/reports/auth.token
+      REPORTS_AUTH_CA_FILE: /run/sonimbus/pki/public/ca.crt
+      REPORTS_CORE_INTERNAL_URL: https://auth-gateway:8448
+      REPORTS_CORE_SERVICE_TOKEN_FILE: /run/sonimbus/reports/core.token
+      REPORTS_CORE_CA_FILE: /run/sonimbus/pki/public/ca.crt
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        bin/sonimbus_reports eval 'SonimbusReports.Release.migrate()'
+        exec bin/sonimbus_reports start
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3004/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 20s
+    volumes:
+      - local_secrets:/run/sonimbus:ro
+    networks:
+      backend: {}
+      auth_consumers:
+        ipv4_address: 172.30.251.5
+
+  # --- Gateway -------------------------------------------------------------------
+  nginx:
+    image: nginx:stable-alpine
+    restart: unless-stopped
+    # services/files.conf names a static upstream; it must resolve even though
+    # the container routes (files-container-public.conf) override it.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      local-init:
+        condition: service_completed_successfully
+      auth:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${LOCAL_GATEWAY_PORT:-8443}:443"
+    volumes:
+      - ../gateway/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ../gateway/nginx/services:/etc/nginx/services:ro
+      - ../gateway/nginx/routes:/etc/nginx/routes:ro
+      - ../gateway/nginx/overrides:/etc/nginx/overrides:ro
+      - ../gateway/nginx/tls/development.conf:/etc/nginx/listeners/development.conf:ro
+      - ../gateway/nginx/tls/auth-container-public.conf:/etc/nginx/auth-public/container.conf:ro
+      - ../gateway/nginx/tls/auth-container-servers.conf:/etc/nginx/auth-servers/container.conf:ro
+      - ../gateway/nginx/tls/auth-upstream.conf:/etc/nginx/auth-upstream-tls.conf:ro
+      - ../gateway/nginx/tls/auth-consumer.conf:/etc/nginx/auth-consumer-tls.conf:ro
+      - ../gateway/nginx/tls/core-access-server.conf:/etc/nginx/auth-servers/core-access.conf:ro
+      - ../gateway/nginx/tls/files-attachment-server.conf:/etc/nginx/auth-servers/files-attachment.conf:ro
+      - ../gateway/nginx/tls/reports-core-access-server.conf:/etc/nginx/auth-servers/reports-core-access.conf:ro
+      - ../gateway/nginx/tls/files-container-public.conf:/etc/nginx/files-public/container.conf:ro
+      - ../gateway/nginx/tls/files-core-public.conf:/etc/nginx/files-public/core.conf:ro
+      - ../gateway/nginx/tls/core-channels.conf:/etc/nginx/files-public/core-channels.conf:ro
+      - ../gateway/nginx/tls/core-expo-public.conf:/etc/nginx/files-public/core-expo-public.conf:ro
+      - ../gateway/nginx/tls/core-invitations.conf:/etc/nginx/files-public/core-invitations.conf:ro
+      - ../gateway/nginx/tls/core-moderation.conf:/etc/nginx/files-public/core-moderation.conf:ro
+      - ../gateway/nginx/tls/files-core-proxy-headers.conf:/etc/nginx/files-core-proxy-headers.conf:ro
+      - type: volume
+        source: local_secrets
+        target: /etc/nginx/auth-pki
+        read_only: true
+        volume:
+          subpath: pki/nginx
+      - type: volume
+        source: local_secrets
+        target: /etc/nginx/tls
+        read_only: true
+        volume:
+          subpath: gateway
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null --no-check-certificate https://127.0.0.1/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    networks:
+      edge:
+        gw_priority: 1
+      auth_gateway:
+        ipv4_address: 172.30.250.2
+      auth_consumers:
+        ipv4_address: 172.30.251.2
+        aliases: [auth-gateway]
+      core_gateway:
+        ipv4_address: 172.30.252.2
+      files_gateway:
+        ipv4_address: 172.30.253.2
+      reports_core_gateway:
+        ipv4_address: 172.30.254.2
+
+  # --- Voice (optional): docker compose ... --profile voice up -d ---------------
+  livekit:
+    image: livekit/livekit-server:v1.13.7
+    profiles: [voice]
+    restart: unless-stopped
+    command: ["--config", "/etc/livekit/livekit.yaml"]
+    environment:
+      LIVEKIT_KEYS: "${LOCAL_LIVEKIT_API_KEY:-local_livekit_key}: ${LOCAL_LIVEKIT_API_SECRET:-local_livekit_secret_at_least_32_characters}"
+    ports:
+      - "127.0.0.1:7880:7880"
+      - "127.0.0.1:7881:7881"
+      - "127.0.0.1:50000-50200:50000-50200/udp"
+    volumes:
+      - ./local/livekit.yaml:/etc/livekit/livekit.yaml:ro
+    networks: [edge]
+
+networks:
+  # Data stores and outbound traffic.
+  backend: {}
+  # Published ports of the gateway and LiveKit.
+  edge: {}
+  # Nginx <-> Auth. Only Nginx may reach Auth (replaces the VM's nftables rule).
+  auth_gateway:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.250.0/29
+  # Services -> Nginx internal listeners (session checks, JWKS, Core/Files access).
+  auth_consumers:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.251.0/28
+  core_gateway:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.252.0/29
+  files_gateway:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.253.0/29
+  reports_core_gateway:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.254.0/29
+
+volumes:
+  local_secrets:
+  postgres_data:
+  redis_data:
+  scylla_data:
+  minio_data:
+  rabbitmq_data:
