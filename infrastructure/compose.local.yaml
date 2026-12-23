@@ -245,14 +245,14 @@ services:
       - -c
       - set -a && . /run/sonimbus/auth/auth.env && set +a && exec /usr/local/bin/auth-service
     environment:
-      SERVER_ADDR: 172.30.250.3:3001
-      TRUSTED_PROXY_IPS: 172.30.250.2
+      SERVER_ADDR: 172.31.250.3:3001
+      TRUSTED_PROXY_IPS: 172.31.250.2
       REQUIRE_TRUSTED_PROXY: "true"
       AUTH_PUBLIC_CERT_PATH: /run/sonimbus/pki/auth/auth.crt
       AUTH_PUBLIC_KEY_PATH: /run/sonimbus/pki/auth/auth.key
       AUTH_INTERNAL_ENABLED: "true"
-      AUTH_INTERNAL_ADDR: 172.30.250.3:3443
-      AUTH_INTERNAL_ALLOWED_CIDRS: 172.30.250.2/32
+      AUTH_INTERNAL_ADDR: 172.31.250.3:3443
+      AUTH_INTERNAL_ALLOWED_CIDRS: 172.31.250.2/32
       AUTH_INTERNAL_CERT_PATH: /run/sonimbus/pki/auth/auth.crt
       AUTH_INTERNAL_KEY_PATH: /run/sonimbus/pki/auth/auth.key
       AUTH_INTERNAL_CREDENTIALS_PATH: /run/sonimbus/auth/internal-credentials.json
@@ -273,7 +273,12 @@ services:
       AUTH_PASSWORDS_ENABLED: ${LOCAL_AUTH_PASSWORDS_ENABLED:-true}
       AUTH_CONTACT_EMAIL_ENABLED: "false"
       AUTH_SECURITY_NOTIFICATIONS_ENABLED: "false"
-      AUTH_GOOGLE_ENABLED: "false"
+      # Google login: stays off until LOCAL_AUTH_GOOGLE_ENABLED=true and the client id/secret are set.
+      AUTH_GOOGLE_ENABLED: ${LOCAL_AUTH_GOOGLE_ENABLED:-false}
+      AUTH_GOOGLE_CLIENT_ID: ${LOCAL_AUTH_GOOGLE_CLIENT_ID:-}
+      AUTH_GOOGLE_CLIENT_SECRET: ${LOCAL_AUTH_GOOGLE_CLIENT_SECRET:-}
+      AUTH_GOOGLE_CALLBACK_URL: ${LOCAL_AUTH_GOOGLE_CALLBACK_URL:-https://localhost:8443/api/v1/auth/google/callback}
+      AUTH_GOOGLE_RETURN_TARGETS: '{"desktop":{"client_type":"desktop","url":"sonimbus://auth/google"},"mobile":{"client_type":"mobile","url":"sonimbus://auth/google"}}'
     depends_on:
       local-init:
         condition: service_completed_successfully
@@ -298,7 +303,7 @@ services:
     networks:
       backend: {}
       auth_gateway:
-        ipv4_address: 172.30.250.3
+        ipv4_address: 172.31.250.3
         aliases: [auth-upstream]
 
   core:
@@ -330,13 +335,13 @@ services:
       CORE_PROFILE_AUTH_MANAGED: "true"
       CORE_SCYLLA_NODES: scylladb:9042
       REPORTS_TIME_ZONE: ${LOCAL_TIME_ZONE:-America/Mexico_City}
-      CORE_REPORTS_INTERNAL_IP: 172.30.254.3
-      CORE_REPORTS_GATEWAY_IP: 172.30.254.2
+      CORE_REPORTS_INTERNAL_IP: 172.31.254.3
+      CORE_REPORTS_GATEWAY_IP: 172.31.254.2
       CORE_REPORTS_INTERNAL_CERT_FILE: /run/sonimbus/pki/core/core.crt
       CORE_REPORTS_INTERNAL_KEY_FILE: /run/sonimbus/pki/core/core.key
       CORE_REPORTS_TOKEN_HASH_FILE: /run/sonimbus/core/reports.sha256
-      CORE_FILES_CHECK_IP: 172.30.252.3
-      CORE_FILES_CHECK_GATEWAY_IP: 172.30.252.2
+      CORE_FILES_CHECK_IP: 172.31.252.3
+      CORE_FILES_CHECK_GATEWAY_IP: 172.31.252.2
       CORE_FILES_CHECK_CERT_PATH: /run/sonimbus/pki/core/core.crt
       CORE_FILES_CHECK_KEY_PATH: /run/sonimbus/pki/core/core.key
       CORE_FILES_TOKEN_HASH_FILE: /run/sonimbus/core/files.sha256
@@ -357,12 +362,12 @@ services:
     networks:
       backend: {}
       auth_consumers:
-        ipv4_address: 172.30.251.3
+        ipv4_address: 172.31.251.3
       core_gateway:
-        ipv4_address: 172.30.252.3
+        ipv4_address: 172.31.252.3
         aliases: [core-upstream, core-public-upstream]
       reports_core_gateway:
-        ipv4_address: 172.30.254.3
+        ipv4_address: 172.31.254.3
         aliases: [reports-core-upstream]
 
   files:
@@ -388,7 +393,7 @@ services:
       MINIO_ROOT_USER: ${LOCAL_MINIO_USER:-minioadmin}
       MINIO_ROOT_PASSWORD: ${LOCAL_MINIO_PASSWORD:-local_minio_password}
       FILES_AMQP_URL: amqp://files_service:${LOCAL_RABBITMQ_FILES_PASSWORD:-local_rabbit_files}@rabbitmq:5672
-      FILES_HTTP_IP: 172.30.253.3
+      FILES_HTTP_IP: 172.31.253.3
       FILES_JWT_ISSUER: ${LOCAL_JWT_ISSUER:-https://auth.sonimbus.localhost}
       FILES_JWKS_URL: https://auth-gateway:8445/.well-known/jwks.json
       FILES_JWKS_CA_FILE: /run/sonimbus/pki/public/ca.crt
@@ -398,13 +403,13 @@ services:
       FILES_CORE_ACCESS_URL: https://auth-gateway:8446
       FILES_CORE_ACCESS_TOKEN_FILE: /run/sonimbus/files/core.token
       FILES_CORE_ACCESS_CA_FILE: /run/sonimbus/pki/public/ca.crt
-      FILES_ATTACHMENT_IP: 172.30.253.3
-      FILES_ATTACHMENT_GATEWAY_IP: 172.30.253.2
+      FILES_ATTACHMENT_IP: 172.31.253.3
+      FILES_ATTACHMENT_GATEWAY_IP: 172.31.253.2
       FILES_ATTACHMENT_CERT_PATH: /run/sonimbus/pki/files/files.crt
       FILES_ATTACHMENT_KEY_PATH: /run/sonimbus/pki/files/files.key
       FILES_ATTACHMENT_TOKEN_HASH_FILE: /run/sonimbus/files/core.sha256
     healthcheck:
-      test: [CMD, curl, -fsS, http://172.30.253.3:3003/health]
+      test: [CMD, curl, -fsS, http://172.31.253.3:3003/health]
       interval: 10s
       timeout: 3s
       retries: 10
@@ -414,9 +419,9 @@ services:
     networks:
       backend: {}
       auth_consumers:
-        ipv4_address: 172.30.251.4
+        ipv4_address: 172.31.251.4
       files_gateway:
-        ipv4_address: 172.30.253.3
+        ipv4_address: 172.31.253.3
         aliases: [files-upstream]
 
   reports:
@@ -465,7 +470,7 @@ services:
     networks:
       backend: {}
       auth_consumers:
-        ipv4_address: 172.30.251.5
+        ipv4_address: 172.31.251.5
 
   # --- Gateway -------------------------------------------------------------------
   nginx:
@@ -481,7 +486,8 @@ services:
       auth:
         condition: service_healthy
     ports:
-      - "127.0.0.1:${LOCAL_GATEWAY_PORT:-8443}:443"
+      - "${LOCAL_GATEWAY_BIND:-127.0.0.1}:${LOCAL_GATEWAY_PORT:-8443}:443"
+      - "${LOCAL_GATEWAY_BIND:-127.0.0.1}:${LOCAL_LIVEKIT_WSS_PORT:-7443}:7443"
     volumes:
       - ../gateway/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ../gateway/nginx/services:/etc/nginx/services:ro
@@ -489,12 +495,14 @@ services:
       - ../gateway/nginx/overrides:/etc/nginx/overrides:ro
       - ../gateway/nginx/tls/development.conf:/etc/nginx/listeners/development.conf:ro
       - ../gateway/nginx/tls/auth-container-public.conf:/etc/nginx/auth-public/container.conf:ro
-      - ../gateway/nginx/tls/auth-container-servers.conf:/etc/nginx/auth-servers/container.conf:ro
+      - ./local/nginx/auth-container-servers.conf:/etc/nginx/auth-servers/container.conf:ro
+      - ./local/nginx/livekit-server.conf:/etc/nginx/auth-servers/livekit.conf:ro
+      - ./local/nginx/livekit-tls.conf:/etc/nginx/listeners/development-tls.conf:ro
       - ../gateway/nginx/tls/auth-upstream.conf:/etc/nginx/auth-upstream-tls.conf:ro
       - ../gateway/nginx/tls/auth-consumer.conf:/etc/nginx/auth-consumer-tls.conf:ro
-      - ../gateway/nginx/tls/core-access-server.conf:/etc/nginx/auth-servers/core-access.conf:ro
-      - ../gateway/nginx/tls/files-attachment-server.conf:/etc/nginx/auth-servers/files-attachment.conf:ro
-      - ../gateway/nginx/tls/reports-core-access-server.conf:/etc/nginx/auth-servers/reports-core-access.conf:ro
+      - ./local/nginx/core-access-server.conf:/etc/nginx/auth-servers/core-access.conf:ro
+      - ./local/nginx/files-attachment-server.conf:/etc/nginx/auth-servers/files-attachment.conf:ro
+      - ./local/nginx/reports-core-access-server.conf:/etc/nginx/auth-servers/reports-core-access.conf:ro
       - ../gateway/nginx/tls/files-container-public.conf:/etc/nginx/files-public/container.conf:ro
       - ../gateway/nginx/tls/files-core-public.conf:/etc/nginx/files-public/core.conf:ro
       - ../gateway/nginx/tls/core-channels.conf:/etc/nginx/files-public/core-channels.conf:ro
@@ -524,16 +532,16 @@ services:
       edge:
         gw_priority: 1
       auth_gateway:
-        ipv4_address: 172.30.250.2
+        ipv4_address: 172.31.250.2
       auth_consumers:
-        ipv4_address: 172.30.251.2
+        ipv4_address: 172.31.251.2
         aliases: [auth-gateway]
       core_gateway:
-        ipv4_address: 172.30.252.2
+        ipv4_address: 172.31.252.2
       files_gateway:
-        ipv4_address: 172.30.253.2
+        ipv4_address: 172.31.253.2
       reports_core_gateway:
-        ipv4_address: 172.30.254.2
+        ipv4_address: 172.31.254.2
 
   # --- Voice (optional): docker compose ... --profile voice up -d ---------------
   livekit:
@@ -543,10 +551,13 @@ services:
     command: ["--config", "/etc/livekit/livekit.yaml"]
     environment:
       LIVEKIT_KEYS: "${LOCAL_LIVEKIT_API_KEY:-local_livekit_key}: ${LOCAL_LIVEKIT_API_SECRET:-local_livekit_secret_at_least_32_characters}"
+      # IP advertised to clients for media; update-dns.sh keeps it in sync with the active network.
+      NODE_IP: "${LOCAL_LIVEKIT_NODE_IP:-127.0.0.1}"
     ports:
+      # Signaling stays local: clients reach it only through Nginx (wss, port 7443).
       - "127.0.0.1:7880:7880"
-      - "127.0.0.1:7881:7881"
-      - "127.0.0.1:50000-50200:50000-50200/udp"
+      - "${LOCAL_GATEWAY_BIND:-127.0.0.1}:7881:7881"
+      - "${LOCAL_GATEWAY_BIND:-127.0.0.1}:30000-30200:30000-30200/udp"
     volumes:
       - ./local/livekit.yaml:/etc/livekit/livekit.yaml:ro
     networks: [edge]
@@ -561,28 +572,28 @@ networks:
     internal: true
     ipam:
       config:
-        - subnet: 172.30.250.0/29
+        - subnet: 172.31.250.0/29
   # Services -> Nginx internal listeners (session checks, JWKS, Core/Files access).
   auth_consumers:
     internal: true
     ipam:
       config:
-        - subnet: 172.30.251.0/28
+        - subnet: 172.31.251.0/28
   core_gateway:
     internal: true
     ipam:
       config:
-        - subnet: 172.30.252.0/29
+        - subnet: 172.31.252.0/29
   files_gateway:
     internal: true
     ipam:
       config:
-        - subnet: 172.30.253.0/29
+        - subnet: 172.31.253.0/29
   reports_core_gateway:
     internal: true
     ipam:
       config:
-        - subnet: 172.30.254.0/29
+        - subnet: 172.31.254.0/29
 
 volumes:
   local_secrets:

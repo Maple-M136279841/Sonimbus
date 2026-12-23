@@ -1,12 +1,10 @@
 # LiveKit for the local stack (compose.local.yaml, profile voice).
-# Ports are published on 127.0.0.1, so clients on this machine use 127.0.0.1.
-# To test from a phone on your Wi-Fi, set node_ip to your LAN IP and publish
-# the ports on 0.0.0.0 instead.
+# Signaling is fronted by Nginx (wss, 7443); media ports follow LOCAL_GATEWAY_BIND.
+# The advertised IP comes from NODE_IP (LOCAL_LIVEKIT_NODE_IP), kept in sync by update-dns.sh.
 port: 7880
 log_level: info
 rtc:
   tcp_port: 7881
-  port_range_start: 50000
-  port_range_end: 50200
+  port_range_start: 30000
+  port_range_end: 30200
   use_external_ip: false
-  node_ip: 127.0.0.1

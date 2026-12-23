@@ -162,3 +162,4 @@ cover/
 # Local Docker stack (infrastructure/compose.local.yaml)
 infrastructure/local/.env
 infrastructure/local/out/
+infrastructure/local/certs/

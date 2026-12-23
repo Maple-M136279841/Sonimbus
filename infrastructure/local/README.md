@@ -57,6 +57,36 @@ Voz con LiveKit (opcional): agrega `--profile voice` al comando.
 
 Todos los valores tienen un predeterminado de desarrollo. Para cambiarlos, copia [`.env.example`](.env.example) como `infrastructure/local/.env` y agrega `--env-file infrastructure/local/.env` a cada comando. Los puertos se publican solo en `127.0.0.1`; no reutilices estos valores fuera de tu equipo.
 
+## Acceso desde la red local con dominio propio (opcional)
+
+Sirve para probar el APK y el escritorio desde otro dispositivo de la misma red, con un certificado de confianza pública y sin instalar la CA. Necesita un dominio en Porkbun con el acceso por API activado y una clave limitada a ese dominio con los permisos `read` y `dns`.
+
+1. Genera las contraseñas sin mostrarlas y completa las claves manuales:
+
+   ```bash
+   infrastructure/local/generate-env.sh
+   ```
+
+   Agrega a `.env`: `PORKBUN_API_KEY`, `PORKBUN_SECRET_KEY`, `DNS_DOMAIN`, `DNS_SUBDOMAIN`, `LETSENCRYPT_EMAIL` y `LOCAL_GATEWAY_BIND=0.0.0.0`. El script no sobrescribe valores existentes. Las contraseñas de las bases solo cambian recreando los volúmenes (`down -v`).
+
+2. Mantén el registro A apuntando a la IP privada del equipo. `install-dns-timer.sh` instala un temporizador de systemd de usuario que lo revisa cada minuto con `update-dns.sh` y solo publica direcciones privadas. También actualiza `LOCAL_LIVEKIT_NODE_IP` y recrea LiveKit cuando cambia la red. Se quita con `--remove`.
+
+3. Emite el certificado con el desafío DNS-01 (usa `lego` en Docker). Ensaya primero:
+
+   ```bash
+   infrastructure/local/issue-cert.sh staging
+   infrastructure/local/issue-cert.sh production
+   docker compose --env-file infrastructure/local/.env -f infrastructure/compose.local.yaml restart nginx
+   ```
+
+   `renew` renueva y `revert` vuelve al certificado de desarrollo. Los certificados quedan en `infrastructure/local/certs/`, ignorado por Git.
+
+4. Voz para otros dispositivos: agrega `--profile voice`, `LOCAL_LIVEKIT_URL=wss://<dominio>:7443` y abre en el firewall `7443/tcp`, `7881/tcp` y `30000:30200/udp`. Nginx publica la señalización segura en el puerto 7443.
+
+5. Google: crea un cliente OAuth web en Google Cloud con la redirección `https://<dominio>:8443/api/v1/auth/google/callback`, completa `LOCAL_AUTH_GOOGLE_CLIENT_ID` y `LOCAL_AUTH_GOOGLE_CLIENT_SECRET` en `.env` y pon `LOCAL_AUTH_GOOGLE_ENABLED=true`.
+
+Las subredes del stack son 172.31.250.0 a 172.31.254.0 para no chocar con las del Compose de la VM. Los archivos de `nginx/` son copias de los de `gateway/nginx/tls/` con esas IP.
+
 ## Operación
 
 ```bash

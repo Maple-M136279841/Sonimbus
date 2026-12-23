@@ -62,7 +62,10 @@ for host in $(printf '%s' "$GATEWAY_HOSTS" | tr ',' ' '); do
   esac
   gateway_san="${gateway_san:+$gateway_san,}$entry"
 done
-issue "$S/gateway" gateway "0:0" "$gateway_san"
+# An externally issued certificate (issue-cert.sh) is marked with gateway/external; keep it.
+if [ ! -f "$S/gateway/external" ]; then
+  issue "$S/gateway" gateway "0:0" "$gateway_san"
+fi
 
 # --- Auth JWT signing key (Ed25519) and public JWKS ----------------------------
 if [ ! -f "$S/auth/jwt-private.pem" ]; then
