@@ -79,7 +79,7 @@ Sirve para probar el APK y el escritorio desde otro dispositivo de la misma red,
    docker compose --env-file infrastructure/local/.env -f infrastructure/compose.local.yaml restart nginx
    ```
 
-   `renew` renueva y `revert` vuelve al certificado de desarrollo. Los certificados quedan en `infrastructure/local/certs/`, ignorado por Git.
+   `renew` solo renueva si quedan menos de 30 días y reinicia Nginx, y `revert` vuelve al certificado de desarrollo. `install-cert-renew-timer.sh` instala un temporizador de systemd de usuario que ejecuta `renew` una vez al día (`--remove` lo quita); si el equipo estaba apagado, la comprobación se hace al volver a iniciar sesión. Los certificados quedan en `infrastructure/local/certs/`, ignorado por Git.
 
 4. Voz para otros dispositivos: agrega `--profile voice`, `LOCAL_LIVEKIT_URL=wss://<dominio>:7443` y abre en el firewall `7443/tcp`, `7881/tcp` y `30000:30200/udp`. Nginx publica la señalización segura en el puerto 7443.
 

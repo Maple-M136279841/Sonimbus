@@ -5,7 +5,7 @@
 #
 #   issue-cert.sh staging      rehearsal; the result is NOT trusted by devices
 #   issue-cert.sh production   real certificate (Let's Encrypt rate limits apply)
-#   issue-cert.sh renew        renew the production certificate if it is close to expiring
+#   issue-cert.sh renew        renew the production certificate only if < 30 days remain, then restart Nginx
 #   issue-cert.sh revert       go back to the self-signed development certificate
 #
 # Reads PORKBUN_API_KEY, PORKBUN_SECRET_KEY, DNS_DOMAIN, DNS_SUBDOMAIN and
@@ -40,6 +40,17 @@ esac
 [[ "$NAME" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "Nombre no válido" >&2; exit 1; }
 docker volume inspect "$VOLUME" >/dev/null 2>&1 || { echo "No existe el volumen $VOLUME: levanta el stack primero" >&2; exit 1; }
 
+if [ "$MODE" = renew ]; then
+  CURRENT_CRT="$DIR/certificates/$NAME.crt"
+  [ -s "$CURRENT_CRT" ] || { echo "No hay certificado de producción que renovar: ejecuta '$0 production' primero." >&2; exit 0; }
+  # 2592000 s = 30 days: Let's Encrypt certificates last 90 days.
+  if openssl x509 -checkend 2592000 -noout -in "$CURRENT_CRT" >/dev/null; then
+    echo "El certificado vence $(openssl x509 -enddate -noout -in "$CURRENT_CRT" | cut -d= -f2); faltan más de 30 días, no se renueva."
+    exit 0
+  fi
+  echo "Quedan menos de 30 días: renovando."
+fi
+
 mkdir -p "$DIR"; chmod 700 "$HERE/certs" "$DIR"
 
 # lego 5: options go after the subcommand, and `run` also renews when a
@@ -50,7 +61,7 @@ lego() {
     -e PORKBUN_API_KEY -e PORKBUN_SECRET_API_KEY \
     -v "$DIR:/data" goacme/lego:latest \
     run --path /data --accept-tos --email "$EMAIL" --server "$SERVER" --dns porkbun \
-    --dns.resolvers 1.1.1.1:53 --domains "$NAME"
+    --dns.resolvers 1.1.1.1:53 --renew-days 30 --domains "$NAME"
 }
 
 lego
@@ -68,5 +79,9 @@ docker run --rm -v "$VOLUME:/secrets" -v "$DIR/certificates:/in:ro" alpine:3 sh 
   chmod 0444 /secrets/gateway/gateway.crt; chmod 0400 /secrets/gateway/gateway.key
   printf '%s' '$MODE' > /secrets/gateway/external"
 
-echo "Certificado ($MODE) instalado para $NAME. Aplica con:"
-echo "  docker compose --env-file infrastructure/local/.env -f infrastructure/compose.local.yaml restart nginx"
+echo "Certificado ($MODE) instalado para $NAME."
+if docker ps --format '{{.Names}}' | grep -q '^sonimbus-local-nginx-1$'; then
+  docker restart sonimbus-local-nginx-1 >/dev/null && echo "Nginx reiniciado con el certificado nuevo."
+else
+  echo "Nginx no está en marcha: el certificado se usará la próxima vez que levantes el stack."
+fi
